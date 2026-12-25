@@ -663,6 +663,9 @@ FALLBACK_CUSTOM_AUDIO_CODECS = [
     "none",
 ]
 
+# Channel layouts libopus accepts (Vorbis channel mapping family).
+OPUS_CHANNEL_LAYOUTS = "7.1|6.1|5.1|5.0|quad|3.0|stereo|mono"
+
 AUDIO_CODEC_LABELS = {
     "aac": "AAC",
     "libmp3lame": "MP3",
@@ -1395,6 +1398,11 @@ def get_ffmpeg_args(input_file, output_file, settings):
             a_bitrate = settings.get("audio_bitrate", "")
             if a_bitrate and a_bitrate != "Source / Copy":
                 args.extend(["-b:a", a_bitrate])
+
+        if a_codec == "libopus":
+            # libopus rejects layouts such as 5.1(side), which is what every
+            # AC-3 source decodes to. Offer only the layouts it can map.
+            args.extend(["-af", f"aformat=channel_layouts={OPUS_CHANNEL_LAYOUTS}"])
 
     # Subtitle Codec für Soft Subtitles festlegen
     if soft_subtitle:

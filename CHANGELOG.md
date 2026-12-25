@@ -1,5 +1,29 @@
 # Changelog — Linux Media Encoder
 
+## [1.12.9] — 2026-12-25
+
+### Behoben
+- **Das Fenster konnte am Ende der Warteschlange endgültig einfrieren** (Verklemmung
+  zwischen Benachrichtigungs-Thread und Oberfläche, unter Last 9 von 120 Läufen;
+  danach 0 von 200).
+- Nach dem Ende eines Jobs bleibt sein Einstellungsfeld nicht mehr gesperrt.
+- Hochkantvideos vom Telefon und per EXIF gedrehte Fotos: Seitenverhältnis, Vorschau
+  und Zuschnitt richten sich nach dem sichtbaren Bild statt nach den Rohmaßen. Der
+  Exportdialog berücksichtigt außerdem die eingestellte Bilddrehung.
+- Der Zuschnitt eines Videos übersteht den Wechsel von Vorgabe und Format. Eine
+  ausdrücklich gewählte Stream-Kopie bleibt eine verlustfreie Kopie.
+- Opus/WebM aus AC-3-Quellen mit 5.1-Ton scheiterte an der Kanalanordnung.
+- Während eines Laufs hinzugefügte Dateien überschreiben keine vorhandenen Ziele mehr,
+  sondern bekommen einen freien Namen.
+- Änderungen an einem inzwischen gestarteten Job werden abgelehnt statt falsch angezeigt;
+  übersprungene Jobs (doppeltes Ziel, Ziel gleich Quelle) nennen den Grund am Job.
+- Ein hineingezogener Ordner ohne Leserecht beendet das Programm nicht mehr. Wer das
+  Überschreiben ablehnt, behält den Status „Fertig“.
+
+### Prüfung
+- 13 neue Tests in `test_audit_20261225.py` mit echten FFmpeg-Läufen; alle scheitern am
+  Stand 1.12.8 ganz oder teilweise.
+
 ## [1.12.8] — 2026-10-30
 
 ### Behoben

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QFileDialog, QGroupBox, QSpinBox, QDoubleSpinBox, QDialogButtonBox,
     QFrame, QStyle
 )
-from PyQt6.QtGui import QPixmap, QFont, QPainter, QColor
+from PyQt6.QtGui import QPixmap, QFont, QPainter, QColor, QTransform
 
 from crop_label import CropImageLabel
 from i18n import (
@@ -1374,9 +1374,8 @@ class ExportSettingsDialog(QDialog):
             image_path = fallback if os.path.exists(fallback) else None
 
         if image_path:
-            pixmap = QPixmap(image_path).scaled(600, 340, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            src_w = int(self.source_info.get("width") or 1920) if self.source_info else 1920
-            src_h = int(self.source_info.get("height") or 1080) if self.source_info else 1080
+            pixmap = self._load_rotated_preview(image_path).scaled(600, 340, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            src_w, src_h = self._rotated_source_size()
             self.preview_label.set_source_size(src_w, src_h)
             self.preview_label.setPixmap(pixmap)
             self.preview_label.set_interactive(True)
@@ -1386,6 +1385,21 @@ class ExportSettingsDialog(QDialog):
         else:
             self.preview_label.setText(str(tr("[ Video-Vorschau ]")))
             self._update_crop_ui()
+
+    def _load_rotated_preview(self, image_path):
+        """Preview frame turned by the job's own rotation: crop coordinates refer
+        to the rotated picture, exactly like in the main window and in FFmpeg."""
+        pixmap = QPixmap(image_path)
+        angle = presets.get_rotation(self.settings)
+        return pixmap.transformed(QTransform().rotate(angle)) if angle else pixmap
+
+    def _rotated_source_size(self):
+        info = self.source_info or {}
+        width = int(info.get("width") or 1920)
+        height = int(info.get("height") or 1080)
+        if presets.get_rotation(self.settings) in (90, 270):
+            return height, width
+        return width, height
 
     def _update_crop_ui(self):
         """Aktualisiert Info-Label und Buttons für den Video-/Bild-Zuschnitt."""
@@ -1415,9 +1429,8 @@ class ExportSettingsDialog(QDialog):
         if not frame_path or not os.path.exists(frame_path):
             QMessageBox.information(self, tr("Auto-Crop"), tr("Kein Vorschaubild zur Analyse verfügbar."))
             return
-        src_w = int(self.source_info.get("width") or 1920) if self.source_info else 1920
-        src_h = int(self.source_info.get("height") or 1080) if self.source_info else 1080
-        crop = presets.detect_black_bars(frame_path, src_w, src_h)
+        src_w, src_h = self._rotated_source_size()
+        crop = presets.detect_black_bars(self._load_rotated_preview(frame_path), src_w, src_h)
         if crop:
             self.settings["crop"] = crop
             self.preview_label.set_crop(crop)
@@ -1891,6 +1904,9 @@ class ExportSettingsDialog(QDialog):
         if self.settings.get("disc_type") == "bluray" and not str(input_file).startswith("bluray:"):
             from optical_media import find_bdmv_root
             input_file = f"bluray:{find_bdmv_root(input_file) or input_file}"
+        if presets.is_image_input(input_file):
+            # Only the decoded frame of a still image carries its EXIF rotation.
+            input_options += ["-show_frames", "-read_intervals", "%+#1"]
         holder = self
 
         def work():
@@ -1934,6 +1950,7 @@ class ExportSettingsDialog(QDialog):
         info = self._empty_source_info()
         try:
             import json
+            from media_probe import displayed_size
             data = json.loads(stdout)
             try:
                 info["duration"] = presets.parse_seconds(data.get("format", {}).get("duration")) or 0.0
@@ -1942,8 +1959,8 @@ class ExportSettingsDialog(QDialog):
             for s in data.get("streams", []):
                 stype = s.get("codec_type")
                 if stype == "video" and info["width"] is None and not s.get("disposition", {}).get("attached_pic"):
-                    info["width"] = s.get("width")
-                    info["height"] = s.get("height")
+                    size = displayed_size(data)
+                    info["width"], info["height"] = size if size else (None, None)
                     info["v_codec"] = s.get("codec_name")
                     rate = s.get("avg_frame_rate") or s.get("r_frame_rate") or "0/0"
                     try:

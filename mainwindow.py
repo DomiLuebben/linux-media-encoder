@@ -7,10 +7,11 @@ mit bidirektional synchronisierten Bitraten-Schiebereglern.
 
 import json
 import os
+import threading
 import uuid
 from PyQt6.QtCore import (
     Qt, QSize, QSettings, QProcess, QTimer, QUrl, pyqtSlot,
-    QObject, QThread, pyqtSignal,
+    QObject, pyqtSignal,
 )
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QTableWidget, QTableWidgetItem,
@@ -20,7 +21,7 @@ from PyQt6.QtWidgets import (
     QTabWidget, QSplitter, QCheckBox, QSlider, QApplication, QFrame, QDialog,
     QStackedWidget, QMenu
 )
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QPixmap, QTransform
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QImageReader, QPixmap, QTransform
 
 from i18n import (
     QAction, QCheckBox, QComboBox, QDialog, QFileDialog, QGroupBox, QLabel,
@@ -35,11 +36,8 @@ from crop_label import CropImageLabel
 from ffmpeg_worker import FFmpegWorker
 from version import __version__
 
-# Laufende Benachrichtigungs-Threads: QThread -> (thread, worker).
-# Haelt beide am Leben, bis der Thread sich selbst beendet hat. Ohne dieses
-# Register wuerde Python den Thread beim naechsten GC einsammeln, waehrend
-# Qt noch darin laeuft — und das Fenster nennt einen laufenden, nicht
-# beendeten QThread beim Abbau einen Fehler.
+# Notifications in flight: thread -> (thread, worker). Keeps both referenced
+# until the GUI thread has received the result.
 _notify_threads = {}
 
 
@@ -148,7 +146,12 @@ class MainWindow(QMainWindow):
             if os.path.isfile(file_path) and (lower_path.endswith(".iso") or lower_path.endswith(".img") or lower_path.endswith(".nrg")):
                 is_optical = True
             elif os.path.isdir(file_path):
-                subdirs = [d.upper() for d in os.listdir(file_path)] if os.path.exists(file_path) else []
+                try:
+                    subdirs = [d.upper() for d in os.listdir(file_path)]
+                except OSError:
+                    # An unreadable folder must not take the application down:
+                    # PyQt aborts on exceptions that escape an event handler.
+                    subdirs = []
                 if "VIDEO_TS" in subdirs or "BDMV" in subdirs or "AUDIO_TS" in subdirs:
                     is_optical = True
 
@@ -817,7 +820,11 @@ class MainWindow(QMainWindow):
         self.image_preview_file_label.setText(os.path.basename(image_path) or "Keine Datei geladen")
         self.image_preview_file_label.setToolTip(image_path)
 
-        pixmap = QPixmap(image_path)
+        # Honour the EXIF orientation like FFmpeg does; otherwise the crop would
+        # be drawn on a picture turned differently from the exported one.
+        reader = QImageReader(image_path)
+        reader.setAutoTransform(True)
+        pixmap = QPixmap.fromImage(reader.read())
         if pixmap.isNull():
             self._image_preview_pixmap = QPixmap()
             self._image_preview_rotation = 0
@@ -981,6 +988,7 @@ class MainWindow(QMainWindow):
             "time_remaining": "Bereit"
         }
         
+        self._prepare_job_for_running_queue(job)
         self.jobs.append(job)
         self._insert_job_into_table(job)
         # Quellmaße/-dauer im Hintergrund ermitteln (für AR-Kopplung und ETA)
@@ -989,6 +997,21 @@ class MainWindow(QMainWindow):
         # Neue Zeile selektieren
         self.queue_table.selectRow(len(self.jobs) - 1)
         self._update_ui_state()
+
+    def _prepare_job_for_running_queue(self, job):
+        """A job added mid-run starts without the overwrite question, so give it
+        an output name that neither exists nor belongs to another job."""
+        if not self.is_running or self._single_job_idx is not None:
+            return
+        taken = {os.path.realpath(j["output_file"]) for j in self.jobs}
+        root, ext = os.path.splitext(job["output_file"])
+        candidate = job["output_file"]
+        counter = 1
+        while os.path.exists(candidate) or os.path.realpath(candidate) in taken:
+            candidate = f"{root}_{counter}{ext}"
+            counter += 1
+        job["output_file"] = candidate
+        self._run_total += 1
 
     # Status-Farbcodierung der Warteschlange (Breeze-Signalfarben)
     STATUS_COLORS = {
@@ -1113,6 +1136,16 @@ class MainWindow(QMainWindow):
         self.queue_table.item(idx, 6).setText(job["speed"])
         self.queue_table.item(idx, 7).setText(job["time_remaining"])
 
+        # Every status change ends up here, so this is where the panel of the
+        # selected job gets locked and, once the job is done, unlocked again.
+        if idx == self.queue_table.currentRow():
+            editable = not self._job_is_busy(job)
+            self.settings_widget.setEnabled(editable)
+            if presets.is_image_input(job["input_file"]):
+                self.image_preview_label.set_interactive(
+                    editable and not self._image_preview_pixmap.isNull()
+                )
+
     def _on_table_cell_double_clicked(self, row, column):
         """Öffnet den Export-Settings-Dialog bei Doppelklick auf eine Zeile.
         Doppelklick auf den Status zeigt bei fehlgeschlagenen Jobs die
@@ -1167,6 +1200,8 @@ class MainWindow(QMainWindow):
         dialog = ExportSettingsDialog(job["input_file"], job["output_file"], job["settings"], self)
         try:
             if dialog.exec():
+                if self._reject_change_of_started_job(job):
+                    return
                 new_output_file, new_settings = dialog.get_results()
                 job["output_file"] = new_output_file
                 job["output_dir"] = os.path.dirname(new_output_file)
@@ -1176,6 +1211,17 @@ class MainWindow(QMainWindow):
                 self._load_job_settings_to_ui(job)
         finally:
             dialog.deleteLater()
+
+    def _reject_change_of_started_job(self, job):
+        """The queue keeps running behind a modal dialog and may have started
+        this very job meanwhile; changing its target now would only lie."""
+        if not self._job_is_busy(job):
+            return False
+        QMessageBox.information(
+            self, "Job läuft bereits",
+            "Dieser Job wurde inzwischen gestartet. Die Änderungen wurden nicht übernommen.",
+        )
+        return True
 
     # --- SETTINGS LOGIK ---
     def _block_combobox_signals(self, block):
@@ -1765,6 +1811,8 @@ class MainWindow(QMainWindow):
             return
         job["_probe_running"] = True
 
+        from media_probe import displayed_size, submit_probe
+
         def work():
             import subprocess
             size = None
@@ -1772,18 +1820,15 @@ class MainWindow(QMainWindow):
             try:
                 r = subprocess.run(
                     ["ffprobe", "-v", "error", "-select_streams", "V:0",
-                     "-show_entries", "stream=width,height:format=duration",
+                     "-read_intervals", "%+#1", "-show_entries",
+                     "stream=width,height:stream_side_data=rotation:"
+                     "frame_side_data=rotation:format=duration",
                      "-print_format", "json", path],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
                 )
                 if r.returncode == 0:
                     data = json.loads(r.stdout)
-                    streams = data.get("streams") or []
-                    if streams:
-                        w = int(streams[0].get("width") or 0)
-                        h = int(streams[0].get("height") or 0)
-                        if w > 0 and h > 0:
-                            size = (w, h)
+                    size = displayed_size(data)
                     duration = presets.parse_seconds(data.get("format", {}).get("duration")) or 0.0
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                 pass
@@ -1792,7 +1837,6 @@ class MainWindow(QMainWindow):
             job["source_duration"] = duration
             job.pop("_probe_running", None)
 
-        from media_probe import submit_probe
         submit_probe(work)
 
     def _effective_aspect_source(self):
@@ -1908,12 +1952,7 @@ class MainWindow(QMainWindow):
                 job["settings"]["scale_mode"] = keep["scale_mode"]
                 job["settings"]["match_source"] = keep["scale_mode"] == presets.SCALE_MODE_SOURCE
 
-        # Zuschnitt/Drehung sind quellbezogen und überleben den Format-Wechsel bei Bild-Jobs
-        if job["settings"].get("container") in presets.IMAGE_CONTAINERS:
-            if keep_crop:
-                job["settings"]["crop"] = keep_crop
-            if keep_rotate:
-                job["settings"]["rotate"] = keep_rotate
+        self._restore_crop_and_rotation(job["settings"], keep_crop, keep_rotate)
 
         # Untertitel-/Schnitt-Einstellungen wiederherstellen (für Bildformate irrelevant)
         if job["settings"].get("container") not in presets.IMAGE_CONTAINERS:
@@ -1925,6 +1964,18 @@ class MainWindow(QMainWindow):
         # UI neu laden aus dem aktualisierten Job (dies blockiert Signale automatisch)
         self._load_job_settings_to_ui(job)
         self._save_ui_settings_to_job()
+
+    @staticmethod
+    def _restore_crop_and_rotation(settings, crop, rotation):
+        """Crop and rotation belong to the source and survive a format or preset
+        change. An explicit stream copy is the exception: filters would silently
+        turn the lossless copy into a re-encode."""
+        if str(settings.get("video_codec", "")).lower() == "copy":
+            return
+        if crop:
+            settings["crop"] = crop
+        if rotation:
+            settings["rotate"] = rotation
 
     def _on_preset_changed(self, text):
         """Preset-Dropdown-Handler."""
@@ -1967,11 +2018,7 @@ class MainWindow(QMainWindow):
             job["settings"] = presets.preserve_disc_settings(presets.PRESETS[text], prev)
             job["settings"]["custom_mode"] = False
             job["settings"]["preset_label"] = text
-            if job["settings"].get("container") in presets.IMAGE_CONTAINERS:
-                if keep_crop:
-                    job["settings"]["crop"] = keep_crop
-                if keep_rotate:
-                    job["settings"]["rotate"] = keep_rotate
+            self._restore_crop_and_rotation(job["settings"], keep_crop, keep_rotate)
             # Untertitel-/Schnitt-Konfiguration überlebt den Preset-Wechsel
             if job["settings"].get("container") not in presets.IMAGE_CONTAINERS:
                 if keep_subs:
@@ -1985,11 +2032,14 @@ class MainWindow(QMainWindow):
         quick_settings = presets.quick_preset_settings(text)
         if quick_settings is not None:
             prev = job.get("settings", {}) or {}
+            keep_crop = presets.get_crop(prev)
+            keep_rotate = presets.get_rotation(prev)
             keep_subs = {k: prev[k] for k in presets.SUBTITLE_SETTING_KEYS if k in prev}
             keep_trim = {k: prev[k] for k in ("trim_start", "trim_end") if k in prev}
             job["settings"] = presets.preserve_disc_settings(quick_settings, prev)
             job["settings"]["custom_mode"] = False
             job["settings"]["preset_label"] = text
+            self._restore_crop_and_rotation(job["settings"], keep_crop, keep_rotate)
             if job["settings"].get("container") not in presets.IMAGE_CONTAINERS:
                 if keep_subs:
                     job["settings"].update(keep_subs)
@@ -2146,6 +2196,8 @@ class MainWindow(QMainWindow):
             tr("Format (*.{ext});;Alle Dateien (*)", ext=ext),
         )
         if file_path:
+            if self._reject_change_of_started_job(job):
+                return
             job["output_file"] = file_path
             job["output_dir"] = os.path.dirname(file_path)
             if row == self.queue_table.currentRow():
@@ -2287,6 +2339,7 @@ class MainWindow(QMainWindow):
         if not jobs_list:
             return
         for job in jobs_list:
+            self._prepare_job_for_running_queue(job)
             self.jobs.append(job)
             self._insert_job_into_table(job)
             self._prefetch_source_info(job)
@@ -2472,11 +2525,10 @@ class MainWindow(QMainWindow):
         job = self.jobs[row]
         if self._job_is_busy(job):
             return
-        job["status"] = "Bereit"
-        self._update_table_row(row)
-
         if not self._confirm_overwrites([row]):
             return
+        job["status"] = "Bereit"
+        self._update_table_row(row)
 
         self._single_job_idx = row
         self._queue_generation += 1
@@ -2529,6 +2581,10 @@ class MainWindow(QMainWindow):
             key = os.path.normcase(os.path.realpath(j["output_file"]))
             if key in seen_outputs:
                 j["status"] = "Fehlgeschlagen"
+                j["error_tail"] = str(tr(
+                    "Doppelte Ausgabedatei: {filename} wird bereits von Job {number} erzeugt.",
+                    filename=os.path.basename(j["output_file"]), number=seen_outputs[key] + 1,
+                ))
                 self._update_table_row(idx)
                 self.console.append(
                     f"[LME FEHLER] Doppelte Ausgabedatei: {os.path.basename(j['output_file'])} "
@@ -3219,6 +3275,13 @@ class MainWindow(QMainWindow):
                 break
         if conflicting_input is not None:
             job["status"] = "Fehlgeschlagen"
+            job["error_tail"] = str(tr(
+                "Die Ausgabedatei ist identisch mit einer Quelldatei der Warteschlange:\n"
+                "{path}\n\n"
+                "Bitte einen anderen Zielnamen/-ordner wählen, sonst würde die "
+                "Originaldatei zerstört. Der Job wurde übersprungen.",
+                path=conflicting_input,
+            ))
             self._run_done += 1
             self._update_table_row(self.current_job_idx)
             self.console.append(
@@ -3827,11 +3890,8 @@ class _NotifyWorker(QObject):
     synchrone D-Bus-Weg in _notify() — sowohl der Aufruf selbst als auch
     schon die Konstruktion von QDBusInterface mit isValid().
 
-    Ein echtes QObject in einem eigenen QThread, nicht ein QRunnable:
-    PyQt-Signale sind auf QRunnable nicht erlaubt (QRunnable ist kein
-    QObject — "cannot be converted to PyQt6.QtCore.QObject"), und nur ein
-    QObject kann per moveToThread in einen eigenen Thread wandern. Damit
-    sind die Signale zusaetzlich echte QueuedConnection-Deliveries.
+    A QObject only because it needs signals; it stays in the GUI thread while
+    run() is executed by _NotifyThread, so its signals arrive queued.
 
     Der Thread fasst ausschliesslich D-Bus an, nie Widgets. Die Rueckmeldung
     laeuft ueber finished_ok / finished_failed zurueck in den GUI-Thread.
@@ -3882,42 +3942,51 @@ class _NotifyWorker(QObject):
             self.finished_failed.emit()
 
 
-def _run_notify_async(title, body, actions, on_ok, on_failed):
-    """Startet _NotifyWorker in einem eigenen Thread und raeumt danach auf.
+class _NotifyThread(threading.Thread):
+    """Plain Python thread for one notification.
 
-    Aufrufer bekommt sofort die Kontrolle zurueck.
-
-    Lebenszyklus (der ist nicht selbstlaeufig, deshalb ausdruecklich notiert):
-    started -> worker.run -> Signal zurueck -> quit -> finished.
-    Ohne das quit() bleibt der QThread nach run() im Ereignis-Loop stehen
-    und wuerde beim Fensterabbau als "QThread: Destroyed while thread is
-    still running" mit einem Abbruch enden. Das pop() aus dem Register
-    passiert deshalb erst in finished, also nachdem quit() durch ist.
+    This used to be a QThread owning the worker. Tearing that down meant
+    deleting a PyQt object inside the dying thread while the GUI thread was
+    delivering its signals; the two waited for each other's locks and the whole
+    window froze at the end of the queue (about one run in fifteen under load).
+    With a Python thread every Qt object lives and dies in the GUI thread.
     """
-    thread = QThread()
-    worker = _NotifyWorker(title, body, actions)
-    worker.moveToThread(thread)
 
-    thread.started.connect(worker.run)
+    def __init__(self, worker):
+        super().__init__(name="lme-notify", daemon=True)
+        self._worker = worker
+
+    def run(self):
+        try:
+            self._worker.run()
+        finally:
+            # The last reference must be dropped by the GUI thread.
+            self._worker = None
+
+    def isRunning(self):
+        return self.is_alive()
+
+
+def _run_notify_async(title, body, actions, on_ok, on_failed):
+    """Run _NotifyWorker in the background and return immediately."""
+    worker = _NotifyWorker(title, body, actions)
+    thread = _NotifyThread(worker)
 
     if on_ok is not None:
         worker.finished_ok.connect(on_ok, Qt.ConnectionType.QueuedConnection)
     if on_failed is not None:
         worker.finished_failed.connect(on_failed, Qt.ConnectionType.QueuedConnection)
 
-    # Jeder Ausgang aus run() beendet den Thread. run() kann auch ohne
-    # Signal zurueckkommen (z. B. unerwartete Ausnahme), deshalb haengt
-    # quit() zusaetzlich an finished_ok/failed, nicht an eine Fehlerstelle.
-    worker.finished_ok.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-    worker.finished_failed.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+    def release(*_args):
+        # The signal is the last thing run() does, so this wait is momentary.
+        thread.join()
+        _notify_threads.pop(thread, None)
+        worker.deleteLater()
 
-    # Der Worker wird erst nach dem Thread-Ende geloescht — deleteLater()
-    # waehrend run() noch aktiv wuerde das Objekt im laufenden Thread
-    # zerstoeren.
-    thread.finished.connect(worker.deleteLater)
+    worker.finished_ok.connect(release, Qt.ConnectionType.QueuedConnection)
+    worker.finished_failed.connect(release, Qt.ConnectionType.QueuedConnection)
 
-    # Register haelt beide bis zum Ende fest; das pop() gibt sie danach frei.
+    # Keeps both alive until the result has been delivered.
     _notify_threads[thread] = (thread, worker)
-    thread.finished.connect(lambda: _notify_threads.pop(thread, None))
     thread.start()
     return thread

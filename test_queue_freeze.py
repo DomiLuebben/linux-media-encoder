@@ -91,7 +91,7 @@ class QueueEndDoesNotFreezeTest(unittest.TestCase):
         while mainwindow._notify_threads and time.monotonic() < end:
             for th in list(mainwindow._notify_threads):
                 if not th.isRunning():
-                    th.quit()
+                    th.join(0)
             self.app.processEvents()
             time.sleep(0.02)
 
