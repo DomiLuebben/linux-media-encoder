@@ -7,6 +7,7 @@ Ermöglicht das Einlesen, Auswählen von Titeln/Spuren, direktes Remuxen/Rippen,
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 from typing import Any, List, Optional
@@ -70,6 +71,7 @@ class DiscRipperDialog(QDialog):
         self.current_video_job_idx: int = -1
         self._is_ripping = False
         self._closing = False
+        self._optical_components = []
         self._inspection_task = None
         self._inspection_timer = QTimer(self)
         self._inspection_timer.setInterval(50)
@@ -358,7 +360,8 @@ class DiscRipperDialog(QDialog):
         if not self.drives:
             self.combo_drives.addItem(tr("Kein physisches Laufwerk erkannt"), None)
             self.btn_eject.setEnabled(False)
-            self.btn_action.setEnabled(False)
+            if self.inspection_result is None:
+                self.btn_action.setEnabled(False)
         else:
             self.btn_eject.setEnabled(True)
             for d in self.drives:
@@ -868,6 +871,8 @@ class DiscRipperDialog(QDialog):
                         "crf": "",
                         "audio_codec": "aac",
                         "audio_bitrate": "192k",
+                        "scale_mode": "source",
+                        "match_source": True,
                         "input_args": input_args,
                         "disc_type": res.disc_type.value,
                         "title_num": title.title_num,
@@ -914,7 +919,14 @@ class DiscRipperDialog(QDialog):
         self.txt_log.clear()
 
         if res.disc_type == DiscType.AUDIO_CD:
-            selected_tracks = [res.audio_tracks[r] for r in selected_rows]
+            selected_tracks = []
+            for r in selected_rows:
+                orig = res.audio_tracks[r]
+                item = self.table_titles.item(r, 2)
+                custom_title = item.text().strip() if item else ""
+                selected_tracks.append(
+                    dataclasses.replace(orig, title=custom_title or orig.title)
+                )
             # Derselbe Helfer wie im Queue-Zweig für Codec und Bitrate: früher
             # fehlte hier ALAC und Bitraten (AAC 256k, Opus 160k) wurden ignoriert.
             codec_key = optical_media.audio_codec_key_from_label(self.combo_cd_codec.currentText())
@@ -975,7 +987,7 @@ class DiscRipperDialog(QDialog):
                         remux_mkv=True,
                         ignore_errors=self.chk_ignore_errors.isChecked(),
                     )
-                self.pending_video_jobs.append((args, final_out, safe_name))
+                self.pending_video_jobs.append((args, final_out, safe_name, float(title.duration_sec or 0.0)))
 
             # Fix: eine leere Liste hat frueher sofort Erfolg gemeldet.
             if not self.pending_video_jobs:
@@ -1012,7 +1024,7 @@ class DiscRipperDialog(QDialog):
             self._on_direct_rip_finished(True, tr("Alle ausgewählten Titel erfolgreich verlustfrei gerippt."))
             return
 
-        args, out_file, title_name = self.pending_video_jobs[self.current_video_job_idx]
+        args, out_file, title_name, duration = self.pending_video_jobs[self.current_video_job_idx]
         total_jobs = len(self.pending_video_jobs)
         self.lbl_status.setText(tr("Rippe {name} ({cur}/{total})...", name=title_name, cur=self.current_video_job_idx + 1, total=total_jobs))
 
@@ -1020,6 +1032,7 @@ class DiscRipperDialog(QDialog):
             input_file=self.current_source or "",
             output_file=out_file,
             ffmpeg_args=args,
+            total_duration=duration or None,
         )
         self.active_worker.progress_updated.connect(self._on_worker_progress)
         self.active_worker.log_received.connect(self._on_worker_log)

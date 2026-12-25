@@ -83,6 +83,8 @@ class MainWindow(QMainWindow):
         self._single_job_idx = None   # Kontextmenü "nur diesen Job starten"
         self._run_total = 0           # Jobs im aktuellen Lauf (Gesamtfortschritt)
         self._run_done = 0
+        self._confirmed_outputs = None
+        self._produced_outputs = set()
 
         # UI initialisieren
         self._init_menu_and_toolbar()
@@ -1007,10 +1009,12 @@ class MainWindow(QMainWindow):
         root, ext = os.path.splitext(job["output_file"])
         candidate = job["output_file"]
         counter = 1
-        while os.path.exists(candidate) or os.path.realpath(candidate) in taken:
+        while os.path.lexists(candidate) or os.path.realpath(candidate) in taken:
             candidate = f"{root}_{counter}{ext}"
             counter += 1
         job["output_file"] = candidate
+        if isinstance(vars(self).get("_confirmed_outputs"), set):
+            self._confirmed_outputs.add(os.path.normcase(os.path.realpath(candidate)))
         self._run_total += 1
 
     # Status-Farbcodierung der Warteschlange (Breeze-Signalfarben)
@@ -1432,8 +1436,8 @@ class MainWindow(QMainWindow):
         self.combo_scale_mode.setCurrentText(
             presets.scale_mode_to_label(presets.get_scale_mode(settings))
         )
-        self.spin_width.setValue(int(settings.get("width", 1920)))
-        self.spin_height.setValue(int(settings.get("height", 1080)))
+        self.spin_width.setValue(int(settings.get("width") or settings.get("source_width") or 1920))
+        self.spin_height.setValue(int(settings.get("height") or settings.get("source_height") or 1080))
         fps_setting = str(settings.get("fps", "") or "").strip()
         self.combo_fps.setCurrentText(fps_setting if fps_setting else presets.FPS_SOURCE_LABEL)
         self.combo_profile.setCurrentText(str(settings.get("profile", "High")))
@@ -2139,7 +2143,9 @@ class MainWindow(QMainWindow):
                 tr_lang = "Andere"
                 
         from subtitle_editor_dialog import SubtitleEditorDialog
-        dialog = SubtitleEditorDialog(job["input_file"], job["output_file"], src_lang, tr_lang, self)
+        dialog = SubtitleEditorDialog(
+            job["input_file"], job["output_file"], src_lang, tr_lang, self, settings=job.get("settings")
+        )
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 saved_path = dialog.get_saved_srt_path()
@@ -2532,6 +2538,8 @@ class MainWindow(QMainWindow):
 
         self._single_job_idx = row
         self._queue_generation += 1
+        self._confirmed_outputs = {os.path.normcase(os.path.realpath(job["output_file"]))}
+        self._produced_outputs = set()
         self._run_total = 1
         self._run_done = 0
         self.is_running = True
@@ -2599,6 +2607,11 @@ class MainWindow(QMainWindow):
 
         self._single_job_idx = None
         self._queue_generation += 1
+        self._confirmed_outputs = {
+            os.path.normcase(os.path.realpath(self.jobs[i]["output_file"]))
+            for i in ready_rows
+        }
+        self._produced_outputs = set()
         self._run_total = len(ready_rows)
         self._run_done = 0
         self.is_running = True
@@ -2614,7 +2627,7 @@ class MainWindow(QMainWindow):
         for idx in rows:
             job = self.jobs[idx]
             out = job["output_file"]
-            if os.path.exists(out):
+            if os.path.lexists(out):
                 existing.append(out)
         if not existing:
             return True
@@ -2871,6 +2884,8 @@ class MainWindow(QMainWindow):
         """Gemeinsamer Abschluss für Stop und Schließen, in jeder Arbeitsphase."""
         self.is_running = False
         self._queue_generation += 1
+        self._confirmed_outputs = None
+        self._produced_outputs = set()
         # Hilfsprozesse dürfen nach dem Stop keinen anderen Job mehr verändern.
         # Auch Starting ist aktiv: direkt nach start() kommt Running erst später.
         for attr in ("sub_process", "sub_ai_process", "cd_extract_process"):
@@ -2941,6 +2956,8 @@ class MainWindow(QMainWindow):
         if self.current_job_idx == -1:
             self.is_running = False
             self._single_job_idx = None
+            self._confirmed_outputs = None
+            self._produced_outputs = set()
             self.console.append("[LME WARTSCHLANGE] Alle Jobs verarbeitet.")
             done = sum(1 for j in self.jobs if j["status"] == "Fertig")
             failed = sum(1 for j in self.jobs if j["status"] == "Fehlgeschlagen")
@@ -3266,7 +3283,7 @@ class MainWindow(QMainWindow):
         for other in self.jobs:
             try:
                 same_file = os.path.abspath(other["input_file"]) == output_path
-                if not same_file and os.path.exists(job["output_file"]):
+                if not same_file and os.path.lexists(job["output_file"]):
                     same_file = os.path.samefile(other["input_file"], job["output_file"])
             except OSError:
                 same_file = False
@@ -3303,6 +3320,22 @@ class MainWindow(QMainWindow):
             self._cleanup_staged_source(job)
             self._cleanup_owned_subtitle(job)
             self._defer_queue_step(self._process_next_job)
+            return
+
+        confirmed = vars(self).get("_confirmed_outputs")
+        produced = vars(self).get("_produced_outputs")
+        out_key = os.path.normcase(os.path.realpath(job["output_file"]))
+        if (produced is not None and out_key in produced) or (
+            confirmed is not None
+            and os.path.lexists(job["output_file"])
+            and out_key not in confirmed
+        ):
+            self._cleanup_staged_source(job)
+            self._cleanup_owned_subtitle(job)
+            self._fail_current_job(tr(
+                "Zieldatei existiert bereits oder kollidiert mit einem anderen Job: {filename}",
+                filename=os.path.basename(job["output_file"]),
+            ))
             return
 
         # Liegt eine Zwischendatei vor (Stufe 1 eines Disc-Jobs), wird ab hier
@@ -3483,7 +3516,7 @@ class MainWindow(QMainWindow):
         self.sub_ai_process.errorOccurred.connect(self._on_subtitle_process_failed_to_start)
         args = subtitle_utils.build_ai_args(cli_cmd, prompt)
         self.sub_ai_process.start(cli_cmd, args)
-        if cli_cmd in ("agy", "antigravity-cli"):
+        if subtitle_utils.uses_stdin_prompt(cli_cmd):
             self.sub_ai_process.write(prompt.encode("utf-8"))
             self.sub_ai_process.closeWriteChannel()
 
@@ -3736,6 +3769,8 @@ class MainWindow(QMainWindow):
                 job["speed"] = "0.0x"
                 job["time_remaining"] = "0s"
                 job.pop("_log_tail", None)
+                if isinstance(vars(self).get("_produced_outputs"), set):
+                    self._produced_outputs.add(os.path.normcase(os.path.realpath(job["output_file"])))
                 self.console.append(f"[LME INFO] Job erfolgreich abgeschlossen: {message}\n")
             else:
                 # Nur ein aktiver Benutzerabbruch ist "Abgebrochen" — alles andere

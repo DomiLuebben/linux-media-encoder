@@ -14,11 +14,12 @@ from i18n import (
     QTextEdit, tr,
 )
 
+import presets
 import subtitle_utils
 
 
 class SubtitleEditorDialog(QDialog):
-    def __init__(self, input_file, output_file, source_lang, target_lang, parent=None, auto_start=True):
+    def __init__(self, input_file, output_file, source_lang, target_lang, parent=None, auto_start=True, settings=None):
         super().__init__(parent)
         self.setWindowTitle("KI-Untertitel prüfen")
         self.setMinimumSize(600, 500)
@@ -28,6 +29,7 @@ class SubtitleEditorDialog(QDialog):
         self.output_file = output_file
         self.source_lang = source_lang
         self.target_lang = target_lang
+        self.settings = dict(settings or {})
         
         self.temp_audio_path = None
         self.sub_process = None
@@ -50,8 +52,9 @@ class SubtitleEditorDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         
         # Info label
+        display_input = self.input_file[7:] if str(self.input_file).startswith("bluray:") else self.input_file
         self.lbl_info = QLabel(tr(
-            "Video: {filename}", filename=os.path.basename(self.input_file)
+            "Video: {filename}", filename=os.path.basename(display_input)
         ))
         self.lbl_info.setStyleSheet("font-weight: bold;")
         layout.addWidget(self.lbl_info)
@@ -91,7 +94,8 @@ class SubtitleEditorDialog(QDialog):
         
     def _start_pipeline(self):
         """Phase 1: Audiospur extrahieren."""
-        if not self.input_file or not os.path.exists(self.input_file):
+        check_path = self.input_file[7:] if str(self.input_file).startswith("bluray:") else self.input_file
+        if not self.input_file or not os.path.exists(check_path):
             self.lbl_status.setText("Fehler: Eingabedatei existiert nicht.")
             self.progress_bar.setVisible(False)
             return
@@ -105,8 +109,25 @@ class SubtitleEditorDialog(QDialog):
         self.sub_process.finished.connect(self._on_audio_extracted)
         self.sub_process.errorOccurred.connect(self._on_process_failed_to_start)
 
-        # Extract as mono 16kHz MP3
-        args = ["-y", "-i", self.input_file, "-vn", "-acodec", "libmp3lame", "-ar", "16000", "-ac", "1", self.temp_audio_path]
+        source = self.input_file
+        extract_settings = dict(self.settings)
+        staged = extract_settings.get("_staged_source")
+        if staged and os.path.exists(staged):
+            source = staged
+            extract_settings.pop("disc_type", None)
+            extract_settings.pop("input_args", None)
+            if extract_settings.get("audio_stream_idx") is not None and extract_settings["audio_stream_idx"] >= 0:
+                extract_settings["audio_stream_idx"] = 0
+        for key in ("trim_start", "trim_end", "crop", "rotate"):
+            extract_settings.pop(key, None)
+        if extract_settings.get("audio_stream_idx") == -1:
+            extract_settings["audio_stream_idx"] = 0
+        extract_settings.update(
+            container="mp3", video_codec="none", audio_codec="libmp3lame",
+            audio_bitrate="128k", subtitles_enabled=False, subtitle_stream_idx=None,
+        )
+        args = presets.get_ffmpeg_args(source, self.temp_audio_path, extract_settings)
+        args[-1:-1] = ["-ar", "16000", "-ac", "1"]
         self.lbl_status.setText("Extrahiere Audiospur (mono, 16kHz)...")
         self.sub_process.start("ffmpeg", args)
         
@@ -136,7 +157,7 @@ class SubtitleEditorDialog(QDialog):
         self.sub_ai_process.finished.connect(self._on_ai_finished)
         self.sub_ai_process.errorOccurred.connect(self._on_process_failed_to_start)
         self.sub_ai_process.start(cli_cmd, subtitle_utils.build_ai_args(cli_cmd, prompt))
-        if cli_cmd in ("agy", "antigravity-cli"):
+        if subtitle_utils.uses_stdin_prompt(cli_cmd):
             self.sub_ai_process.write(prompt.encode('utf-8'))
             self.sub_ai_process.closeWriteChannel()
 

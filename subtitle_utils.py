@@ -40,7 +40,13 @@ def choose_ai_cli():
 def build_ai_args(cli_cmd, prompt):
     if cli_cmd in ("agy", "antigravity-cli"):
         return ["--sandbox", "-p", "-"]
+    if cli_cmd == "claude":
+        return ["-p"]
     return ["-p", prompt]
+
+
+def uses_stdin_prompt(cli_cmd):
+    return cli_cmd in ("agy", "antigravity-cli", "claude")
 
 
 def build_transcription_prompt(audio_path, source_lang=AUTO_LANGUAGE):

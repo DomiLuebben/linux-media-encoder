@@ -1172,10 +1172,11 @@ class ExportSettingsDialog(QDialog):
             self.settings = presets.preserve_disc_settings(presets.PRESETS[text], self.settings)
             self.settings["custom_mode"] = False
             self.settings["preset_label"] = text
-            if keep_rotate is not None:
-                self.settings["rotate"] = keep_rotate
-            if keep_crop:
-                self.settings["crop"] = keep_crop
+            if str(self.settings.get("video_codec", "")).lower() != "copy":
+                if keep_rotate is not None:
+                    self.settings["rotate"] = keep_rotate
+                if keep_crop:
+                    self.settings["crop"] = keep_crop
             if self.settings.get("container") not in presets.IMAGE_CONTAINERS:
                 if keep_subs:
                     self.settings.update(keep_subs)
@@ -1195,10 +1196,11 @@ class ExportSettingsDialog(QDialog):
             self.settings = presets.preserve_disc_settings(quick_settings, self.settings)
             self.settings["custom_mode"] = False
             self.settings["preset_label"] = text
-            if keep_rotate is not None:
-                self.settings["rotate"] = keep_rotate
-            if keep_crop:
-                self.settings["crop"] = keep_crop
+            if str(self.settings.get("video_codec", "")).lower() != "copy":
+                if keep_rotate is not None:
+                    self.settings["rotate"] = keep_rotate
+                if keep_crop:
+                    self.settings["crop"] = keep_crop
             if self.settings.get("container") not in presets.IMAGE_CONTAINERS:
                 if keep_subs:
                     self.settings.update(keep_subs)
@@ -1333,7 +1335,9 @@ class ExportSettingsDialog(QDialog):
                 tr_lang = "Andere"
                 
         from subtitle_editor_dialog import SubtitleEditorDialog
-        dialog = SubtitleEditorDialog(self.input_file, self.output_file, src_lang, tr_lang, self)
+        dialog = SubtitleEditorDialog(
+            self.input_file, self.output_file, src_lang, tr_lang, self, settings=self.settings
+        )
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 saved_path = dialog.get_saved_srt_path()

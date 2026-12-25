@@ -15,8 +15,12 @@ class SubtitleUtilsTest(unittest.TestCase):
         )
         self.assertEqual(
             subtitle_utils.build_ai_args("claude", "prompt"),
-            ["-p", "prompt"],
+            ["-p"],
         )
+        self.assertTrue(subtitle_utils.uses_stdin_prompt("claude"))
+        self.assertTrue(subtitle_utils.uses_stdin_prompt("agy"))
+        self.assertTrue(subtitle_utils.uses_stdin_prompt("antigravity-cli"))
+        self.assertFalse(subtitle_utils.uses_stdin_prompt("other-cli"))
 
     def test_merge_translation_preserves_source_indices_and_timecodes(self):
         source = """1

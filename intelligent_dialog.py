@@ -223,7 +223,7 @@ class IntelligentBitrateDialog(QDialog):
         cmd = subtitle_utils.choose_ai_cli()
         args = subtitle_utils.build_ai_args(cmd, prompt)
         self.ai_process.start(cmd, args)
-        if cmd in ("agy", "antigravity-cli"):
+        if subtitle_utils.uses_stdin_prompt(cmd):
             self.ai_process.write(prompt.encode("utf-8"))
             self.ai_process.closeWriteChannel()
 

@@ -426,6 +426,11 @@ EN_US = {
     "Kein Vorschaubild zur Analyse verfügbar.": "No preview frame available for analysis.",
     "Schwarze Balken erkannt!\nZuschnitt auf {w}×{h} px (ab {x}, {y}) gesetzt.": "Black bars detected!\nCrop set to {w}×{h} px (at {x}, {y}).",
     "Keine schwarzen Balken erkannt — das Bild füllt bereits den gesamten Frame.": "No black bars detected — the video already fills the entire frame.",
+    "Video: {codec}{crop_note}, Quelle beibehalten, {encoding}": "Video: {codec}{crop_note}, keep source dimensions, {encoding}",
+    "Video: {codec}{crop_note}, {width}x{height}{scale_note} ({fps} fps), {encoding}": "Video: {codec}{crop_note}, {width}x{height}{scale_note} ({fps} fps), {encoding}",
+    "cdparanoia konnte nicht gestartet werden. Bitte prüfen Sie, ob das Paket 'cdparanoia' installiert ist.": "Could not start cdparanoia. Please check whether the 'cdparanoia' package is installed.",
+    "Auslesen des Audio-Tracks fehlgeschlagen (cdparanoia Rückgabewert {code}).": "Reading the audio track failed (cdparanoia exit code {code}).",
+    "Zieldatei existiert bereits oder kollidiert mit einem anderen Job: {filename}": "Output file already exists or collides with another job: {filename}",
 }
 
 
@@ -1004,4 +1009,9 @@ FR_FR.update({
     "Kein Vorschaubild zur Analyse verfügbar.": "Aucune image d’aperçu disponible pour analyse.",
     "Schwarze Balken erkannt!\nZuschnitt auf {w}×{h} px (ab {x}, {y}) gesetzt.": "Bandes noires détectées !\nRecadrage défini sur {w}×{h} px (à {x}, {y}).",
     "Keine schwarzen Balken erkannt — das Bild füllt bereits den gesamten Frame.": "Aucune bande noire détectée — la vidéo remplit déjà tout le cadre.",
+    "Video: {codec}{crop_note}, Quelle beibehalten, {encoding}": "Vidéo : {codec}{crop_note}, conserver les dimensions de la source, {encoding}",
+    "Video: {codec}{crop_note}, {width}x{height}{scale_note} ({fps} fps), {encoding}": "Vidéo : {codec}{crop_note}, {width}x{height}{scale_note} ({fps} i/s), {encoding}",
+    "cdparanoia konnte nicht gestartet werden. Bitte prüfen Sie, ob das Paket 'cdparanoia' installiert ist.": "Impossible de démarrer cdparanoia. Veuillez vérifier que le paquet « cdparanoia » est installé.",
+    "Auslesen des Audio-Tracks fehlgeschlagen (cdparanoia Rückgabewert {code}).": "Échec de la lecture de la piste audio (code de retour cdparanoia {code}).",
+    "Zieldatei existiert bereits oder kollidiert mit einem anderen Job: {filename}": "Le fichier de sortie existe déjà ou entre en conflit avec une autre tâche : {filename}",
 })

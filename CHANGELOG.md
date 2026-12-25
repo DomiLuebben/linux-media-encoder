@@ -1,5 +1,19 @@
 # Changelog — Linux Media Encoder
 
+## [1.12.10] — 2026-12-25
+
+### Behoben
+- **Wartende Jobs bei laufender Queue abgesichert:** Wird während eines Laufs ein noch wartender Job geändert, verhindert eine Zielprüfung in `_start_current_ffmpeg_job` das stille Überschreiben bereits erzeugter Ausgaben und unbestätigt existierender Dateien (inkl. toter Symlinks über `os.path.lexists`).
+- **Disc-Queue-Jobs behalten ihre Quellauflösung:** Vom Ripper eingereihte DVD-/Blu-ray-Jobs starten mit `scale_mode="source"` (`match_source=True`), und das Hauptfenster nutzt `source_width`/`source_height` als Fallback — reine Audio-Änderungen skalieren DVDs und 4K-Blu-rays nicht mehr still auf 1080p.
+- **KI-Untertitel-Editor (`SubtitleEditorDialog`) für Disc- und Blu-ray-Jobs nutzbar:** `settings` wird aus Hauptfenster und Exportdialog übergeben; `bluray:`-Pfade, `input_args`, `_staged_source` und die gewählte `audio_stream_idx` werden berücksichtigt.
+- **Stream-Kopie im Exportdialog bleibt echte Kopie:** Beim Wechsel auf „Stream-Kopie (Verlustfrei)“ oder „1:1 Kopie (Stream-Copy)“ im `ExportSettingsDialog` werden `crop` und `rotate` wie im Hauptfenster verworfen, statt heimlich neu zu encodieren.
+- **Lange Untertitel-Übersetzungen mit `claude -p`:** Der Prompt wird auch für `claude` über `stdin` statt `argv` übergeben (`uses_stdin_prompt`), sodass Prompts über 128 KiB (`MAX_ARG_STRLEN`) nicht mit `E2BIG` / `FailedToStart` abbrechen.
+- **Ripper-Dialog (`disc_ripper_dialog.py`):** Direkte Audio-CD-Rips übernehmen umbenannte Track-Titel aus der Tabelle; direkte Video-Rips geben `title.duration_sec` für die Fortschrittsanzeige an `FFmpegWorker` weiter; „Neu laden“ ohne physisches Laufwerk sperrt bereits geöffnete ISOs/Ordner nicht mehr.
+- **Übersetzungen:** Fehlende `EN_US`-/`FR_FR`-Einträge für Zuschnitt-Zusammenfassung, `cdparanoia`-Fehlermeldungen und Zielkollisions-Meldung ergänzt.
+
+### Prüfung
+- Neue Regressionstests in `test_audit_20261225_followup.py` sowie ergänzte Prüfungen in `test_subtitle_utils.py`.
+
 ## [1.12.9] — 2026-12-25
 
 ### Behoben
